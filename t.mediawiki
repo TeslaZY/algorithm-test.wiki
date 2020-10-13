@@ -1,0 +1,78 @@
+1.  背景
+BI去重统计数据量比较大，攻坚任务测试目标是处理1亿条数据。目前的实现方案采用了Java.util下的集合类HashSet进行存储去重，但是查看HashSet源码我发现其内部包含了一个HashMap，去重其实是根据HashMap的Key进行的，那么这样的话Value其实就产生了浪费。而且Java自带集合类只支持泛型， 所以当处理Java基本数据类型的时候必须进行装箱、拆箱的操作，同时基本数据类型变成对象之后，所需要的内存也变得多了。所以目前的思路是替换现有的Java集合，解决HashSet类Value浪费的问题和实现直接存储Java基本数据类型。
+经过几天的资料检索，我锁定了三个支持Java基本数据类型的集合框架，分别是fastutil、koloboke、trove、HPPC。
+<dependency>
+    <groupId>it.unimi.dsi</groupId>
+    <artifactId>fastutil</artifactId>
+    <version>8.4.2</version>
+</dependency>
+
+<dependency>
+    <groupId>com.koloboke</groupId>
+    <artifactId>koloboke-api-jdk8</artifactId>
+    <version>1.0.0</version>
+</dependency>
+
+<dependency>
+    <groupId>com.koloboke</groupId>
+    <artifactId>koloboke-impl-jdk8</artifactId>
+    <version>1.0.0</version>
+    <scope>runtime</scope>
+</dependency>
+
+<dependency>
+    <groupId>net.sf.trove4j</groupId>
+    <artifactId>trove4j</artifactId>
+    <version>3.0.3</version>
+</dependency>
+
+<dependency>
+    <groupId>com.carrotsearch</groupId>
+    <artifactId>hppc</artifactId>
+    <version>0.8.1</version>
+</dependency>
+
+框架
+简介
+FastUtil	提供了一套涵盖上述四个方面的API（包括所有基本类型和对象的组合）。除了那些，这也有一些其它类型的映射适用于每一个参数的类型组合：数组映射、AVL树映射和RB树映射
+Koloboke	三者中最年轻的库，目前该库为所有原始数据类型或对象的组合提供了hash map和hash set
+Trove	发布了很长的时间且十分稳定，但是现在这个项目已经没有进一步的开发。Trove为所有的原始数据类型、对象的组合提供了链表、栈、队列、hash set和hash map
+HPPC	为所有原始数据类型提供了数组列表、数组队列、哈希集合和哈希映射。HPPC为原始数据类型key提供了普通的hash map，并且为object key提供了普通的和带标识的hash map。
+接下来我将针对我们去重统计中的真实场景，进行三个框架的Set类集合进行性能测试，主要测试去重处理时间和内存占用这两方面。
+2. 测试环境
+测试数据取值位10次取平均数
+时间维度使用代码内输出，内存维度通过JProfiler计算整个程序的内存占用
+CPU - 1.99GHz Core i9 8核
+内存 - 16GB 2666MHz DDR4
+JVM参数 -Xms15000m -Xmx15000m
+测试Set集合添加元素操作的性能
+3. 测试数据
+千万量级add测试
+
+
+
+百万量级add测试
+
+
+4. 数据分析
+4.1 集合框架Set类源码分析
+通过单步调试和阅读源码，我总结出了如下的集合特性数据
+集合框架
+Hash冲突解决算法
+默认装载因子
+扩容策略
+存储方式
+Java Util(Java 8)	链地址法，链表过长转换为红黑树	0.75	2次幂的扩展，不需要重hash	内嵌HashMap，Node<K,V>[]
+FastUtil	开放地址法，线性向后探查	0.75	2次幂的扩展，需要重hash	long[][]
+Koloboke	开放地址法，线性向前探查	0.66	2次幂的扩展，需要重hash	long[]
+Trove	开放地址法，通过probe = 1 + (hash % (length - 2))计算出步长，按步长向前依次寻找	0.5	质数序列个数扩展，序列中n/n-1≈2，需要重hash	long[]存储数据，byte[] 记录对应元素是FREE, FULL或者REMOVED
+HPPC	开放地址法，线性向后探查	0.75	2次幂的扩展，需要重hash	long []
+Java8的HashMap得益于采用了链地址法+红黑树/链表，在2次幂扩容时元素位置不需要进行重hash，所以在数据量比较少的情况下时间消耗基本接近于Trove，但是其内存消耗较多
+FastUtil和HPPC的Set类特征很相似，所以才性能上不论是时间消耗还是内存消耗表现出了几乎趋同的曲线，由于装载因子为0.75，所以也最节省内存，但是在处理Hash冲突上耗时较多
+Koloboke相对来说是一个比较好的选择，在数据量小的时候速度也比较快，内存占用也相对较少
+Trove在时间消耗指标上表现最好，但是由于内部还存放了一个byte[]数组记录槽位状态，所以内存占用表现不理想，在扩容策略上还是采用质数序列的扩容，存在很明显的内存跳变和浪费
+4.2 综合分析
+由于BI去重的大部分场景还是分组下统计，很小概率会出现每个分组去重数在5000w+的情况，而且大概率会是分组较多，每个Set集合元素在100万一下，所以综合考虑下来的话使用Koloboke存储基本类型集合是一个比较好的选择
+4.3 下一步思路
+尝试自定义Koloboke的Set集合，适当调大装载因子，探查其时间和内存的性能表现
+尝试设计String类型数据转换到long的方案
